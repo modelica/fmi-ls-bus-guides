@@ -479,7 +479,7 @@ body.book #toc,body.book #preamble,body.book h1.sect0,body.book .sect1>h2{page-b
 <div id="header">
 <h1>FMI LS BUS Implementers' Guide</h1>
 <div class="details">
-<span id="revnumber">version main-f66d6641df5fd7053060c0a09858ddc6f878126a,</span>
+<span id="revnumber">version main-100135ff861b554a72869137b35c803d518d6375,</span>
 <span id="revdate">2026-11-30</span>
 </div>
 <div id="toc" class="toc2">
@@ -786,13 +786,13 @@ fmi3Status fmi3DoStep(..., eventHandlingNeeded, ...) {
     /* Create a CAN Transmit operation to be send */
     FMI3_LS_BUS_CAN_CREATE_OP_CAN_TRANSMIT(&amp;TxBufferInfoCan, msgId, &lt;options&gt;, sizeof(msg), msg);    <i class="conum" data-value="4"></i><b>(4)</b>
 
-    if(!TxBufferInfoCan.status){   <i class="conum" data-value="5"></i><b>(5)</b>
+    if (!TxBufferInfoCan.status) {   <i class="conum" data-value="5"></i><b>(5)</b>
         /* Error: No free buffer space available */
     }
 
     ...
 
-    if(FMI3_LS_BUS_BUFFER_LENGTH(&amp;TxBufferInfoCan) &gt; 0){
+    if (FMI3_LS_BUS_BUFFER_LENGTH(&amp;TxBufferInfoCan) &gt; 0) {
         *eventHandlingNeeded = fmi3True;    <i class="conum" data-value="6"></i><b>(6)</b>
     }
 }</code></pre>
@@ -880,7 +880,7 @@ The value can be easily passed on to the FMI interface by using the <code>FMI3_L
     ...
     for (size_t i = 0; i &lt; nValueReferences; i++) {
         if (valueReferences[i] == TX_CLOCK_REFERENCE) {
-            if(!FMI3_LS_BUS_BUFFER_IS_EMPTY(&amp;TxBufferInfoCan)) {    <i class="conum" data-value="1"></i><b>(1)</b>
+            if (!FMI3_LS_BUS_BUFFER_IS_EMPTY(&amp;TxBufferInfoCan)) {    <i class="conum" data-value="1"></i><b>(1)</b>
                 values[i] = fmi3ClockActive;                        <i class="conum" data-value="2"></i><b>(2)</b>
             }
         }
@@ -1069,7 +1069,7 @@ After this, they can be further processed.</p>
         }
 
         /* Reset clock */
-        RxClock = fmi3ClockInactive;
+        RxClock = fmi3ClockInactive;                                       <i class="conum" data-value="4"></i><b>(4)</b>
 
         /* Reset read/write positions */
         FMI3_LS_BUS_BUFFER_INFO_RESET(&amp;RxBufferInfoCan);
@@ -1091,6 +1091,10 @@ After this, they can be further processed.</p>
 <tr>
 <td><i class="conum" data-value="3"></i><b>3</b></td>
 <td>Cast to the specific operation structure.</td>
+</tr>
+<tr>
+<td><i class="conum" data-value="4"></i><b>4</b></td>
+<td>Reset the clock after processing all received operations.</td>
 </tr>
 </table>
 </div>
@@ -1480,13 +1484,13 @@ fmi3Status fmi3DoStep(..., eventHandlingNeeded, ...) {
     FMI3_LS_BUS_FLEXRAY_CREATE_OP_TRANSMIT(&amp;TxBufferInfoFlexRay, cycleId,
        slotId, FMI3_LS_BUS_FLEXRAY_CHANNEL_A, &lt;options&gt;, sizeof(msg), msg);    <i class="conum" data-value="4"></i><b>(4)</b>
 
-    if(!TxBufferInfoFlexRay.status){    <i class="conum" data-value="5"></i><b>(5)</b>
+    if (!TxBufferInfoFlexRay.status) {    <i class="conum" data-value="5"></i><b>(5)</b>
         /* Error: No free buffer space available */
     }
 
     ...
 
-    if(FMI3_LS_BUS_BUFFER_LENGTH(&amp;TxBufferInfoFlexRay) &gt; 0){
+    if (FMI3_LS_BUS_BUFFER_LENGTH(&amp;TxBufferInfoFlexRay) &gt; 0) {
         *eventHandlingNeeded = fmi3True;    <i class="conum" data-value="6"></i><b>(6)</b>
     }
 }</code></pre>
@@ -1664,7 +1668,7 @@ After this, they can be further processed.</p>
         }
 
         /* Reset clock */
-        RxClock = fmi3ClockInactive;
+        RxClock = fmi3ClockInactive;                                          <i class="conum" data-value="4"></i><b>(4)</b>
 
         /* Reset read/write positions */
         FMI3_LS_BUS_BUFFER_INFO_RESET(&amp;RxBufferInfoFlexRay);
@@ -1686,6 +1690,10 @@ After this, they can be further processed.</p>
 <tr>
 <td><i class="conum" data-value="3"></i><b>3</b></td>
 <td>Cast to the specific operation structure.</td>
+</tr>
+<tr>
+<td><i class="conum" data-value="4"></i><b>4</b></td>
+<td>Reset the clock after processing all received operations.</td>
 </tr>
 </table>
 </div>
@@ -2227,7 +2235,7 @@ After this, they can be further processed.</p>
         }
 
         /* Reset clock */
-        RxClock = fmi3ClockInactive;
+        RxClock = fmi3ClockInactive;                                         <i class="conum" data-value="4"></i><b>(4)</b>
 
         /* Reset read/write positions */
         FMI3_LS_BUS_BUFFER_INFO_RESET(&amp;RxBufferInfoEth);
@@ -2249,6 +2257,10 @@ After this, they can be further processed.</p>
 <tr>
 <td><i class="conum" data-value="3"></i><b>3</b></td>
 <td>Cast to the specific operation structure.</td>
+</tr>
+<tr>
+<td><i class="conum" data-value="4"></i><b>4</b></td>
+<td>Reset the clock after processing all received operations.</td>
 </tr>
 </table>
 </div>
