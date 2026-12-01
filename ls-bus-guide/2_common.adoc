@@ -6,7 +6,7 @@ This chapter contains details on common topics of the FMI-LS-BUS.
 
 In the FMI-LS-BUS, `fmi3Clock` variables define the Bus Communication Points, i.e., the points in time at which network data is exchanged between FMUs.
 The layered standard allows several Clock types for this purpose, but does not prescribe a single one.
-This section provides guidance on which Clock type to select for which use case, and explains the consequences of each choice for accuracy, performance and the requirements on the FMU importer.
+This section provides guidance on which Clock type to select for which use case  and explains the consequences of each choice for accuracy, performance and the requirements on the FMU importer.
 The normative rules can be found in the https://modelica.github.io/fmi-ls-bus/main/#common-concepts-general-recommendations[General Recommendations regarding Clocks], in the https://modelica.github.io/fmi-ls-bus/main/#high-cut-clock-variables[Clocks] section of the Physical Signal Abstraction and in the https://modelica.github.io/fmi-ls-bus/main/#low-cut-tx-clocks[Tx Clocks] and https://modelica.github.io/fmi-ls-bus/main/#low-cut-rx-clocks[Rx Clocks] sections of the Network Abstraction.
 
 ==== Overview of the Clock Types
@@ -14,7 +14,7 @@ The normative rules can be found in the https://modelica.github.io/fmi-ls-bus/ma
 FMI 3.0 distinguishes between `time-based` Clocks and `triggered` Clocks.
 For `time-based` Clocks, the FMU announces the times of Clock activations, and the importer is responsible for activating the Clock at these times.
 For this reason, `time-based` Clocks always have `causality="input"`, even if they are used by an FMU for sending data.
-For `triggered` Clocks with `causality="output"`, the FMU activates the Clock itself, and the importer only learns about the activation after it has happened.
+For `triggered` Clocks with `causality="output"`, the FMU activates the Clock itself and the importer only learns about the activation after it has happened.
 
 The following table summarizes the Clock types relevant for the FMI-LS-BUS:
 
@@ -54,8 +54,8 @@ The following table summarizes the Clock types relevant for the FMI-LS-BUS:
 
 |`triggered`
 |-
-|Not known in advance. The activation is signaled at the end of `fmi3DoStep`.
-|Simple FMUs, fixed-step FMUs, and in general all receiving Clocks (`Rx_Clock` and receiving frame Clocks).
+|Not known in advance. The activation is signaled at the end of `fmi3DoStep` under the condition that `early return` is not used as recommended.
+|Simple FMUs, fixed-step FMUs and in general all receiving Clocks (`Rx_Clock` and receiving frame Clocks).
 |====
 
 ==== Decision Criteria
@@ -210,7 +210,7 @@ An implementation of this approach is shown in <<low-cut-can-getting-started-wit
     intervalVariability="triggered"/>
 ----
 
-This is the simplest Clock type to implement in an FMU, and it does not force other FMUs to reduce their communication step sizes.
+This is the simplest Clock type to implement in an FMU and it does not force other FMUs to reduce their communication step sizes.
 However, the timing of the network communication is determined by the importer and not by the FMU.
 Note that the https://modelica.github.io/fmi-ls-bus/main/#common-concepts-general-recommendations[General Recommendations regarding Clocks] strongly recommend avoiding `triggered` output Clocks in general, because an activation at an early return would require rolling back other FMUs.
 This problem does not occur if the Clock is only activated at the end of a regular `fmi3DoStep`, as required for the Network Abstraction.
@@ -222,7 +222,7 @@ Since the delivery time depends on the received Bus Operations and the simulated
 Therefore, a Bus Simulation should use an `aperiodic` `countdown` `Tx_Clock` for each Bus Terminal, as shown in the https://modelica.github.io/fmi-ls-bus/main/#low-cut-tx-time-based-clocks[example of the layered standard].
 In case of an idealized bus, the announced interval can be zero, so that Bus Operations are forwarded within the same `Event Mode`.
 
-A Bus Simulation that is intended to be used with fixed-step Network FMUs only, and that does not simulate timing effects, can also use `triggered` Tx Clocks.
+A Bus Simulation that is intended to be used with fixed-step Network FMUs only and that does not simulate timing effects, can also use `triggered` Tx Clocks.
 
 ===== Physical Signal Abstraction
 
@@ -287,7 +287,7 @@ If a `periodic` receiving Clock does not match the sending Clock and no bufferin
 [NOTE]
 .Summary
 ====
-* Use `time-based` Clocks for sending if accurate timing is required, and `triggered` Clocks if simplicity or fixed step sizes are more important.
+* Use `time-based` Clocks for sending if accurate timing is required and `triggered` Clocks if simplicity or fixed step sizes are more important.
 * Choose the least flexible `time-based` Clock type that fulfills the requirements: `constant` < `fixed` < `tunable` < `changing` < `countdown`.
 * In the Network Abstraction, one `Tx_Clock` must cover all transmissions of a Bus Terminal, which usually leads to `countdown` or `triggered` Clocks.
 * Bus Simulations should use `countdown` Tx Clocks.
