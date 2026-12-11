@@ -2,6 +2,164 @@
 
 This chapter contains details on common topics of the FMI-LS-BUS.
 
+=== Use Cases [[common-use-cases]]
+
+This section describes typical use cases of the FMI-LS-BUS from the perspective of the user, e.g., a function developer, a software integrator or a test engineer.
+Knowing these use cases helps tool vendors to understand the expectations of the users and to make appropriate implementation choices, e.g., regarding the supported abstraction layer, the Clock types or the level of detail of a Bus Simulation.
+
+==== Overview
+
+The FMI-LS-BUS enables the exchange of network data between FMUs and between FMUs and an importer in a standardized way.
+Without the layered standard, network communication had to be mapped to plain FMI variables in a tool-specific manner, which prevented the exchange of networked FMUs between tools.
+Typical users of the FMI-LS-BUS are:
+
+* *Function and software developers*, who want to test their software, e.g., the application software of an ECU, together with other ECUs and the communication network in a virtual environment.
+* *Software integrators*, who want to integrate several virtual ECUs from different suppliers and tools into a single simulation of a vehicle network.
+* *Test engineers*, who want to validate the network-related behavior of ECUs (e.g., timeouts, error handling, network management) early in the development process and in a reproducible way.
+* *System engineers*, who want to evaluate the influence of the communication network (e.g., latencies, bus load) on the behavior of the overall system.
+
+The use cases described in the following sections are not mutually exclusive.
+Real-world simulations often combine several of them, e.g., virtual ECUs together with a restbus simulation and a Bus Simulation.
+It should also be noted that the use cases described here do not claim to be exhaustive.
+
+The FMI-LS-BUS provides two abstraction layers, which address different use cases:
+
+* The *Physical Signal Abstraction* (High-Cut) exchanges the physical values of signals contained in frames or PDUs.
+It is suited for use cases where the content of the network communication is of interest, but not its protocol details.
+* The *Network Abstraction* (Low-Cut) exchanges Bus Operations, e.g., the transmission of frames, confirmations, arbitration losses, bus errors or wakeups.
+It is suited for use cases where protocol details, the timing of the communication or the behavior of the communication stack are of interest.
+
+==== Virtual ECU Integration and Software-in-the-Loop Testing [[common-use-cases-virtual-ecu]]
+
+The most common use case is the integration of virtual ECUs into a Software-in-the-Loop (SiL) simulation.
+A virtual ECU is an FMU that contains the application software and, depending on the level of detail, parts of or the complete basic software including the communication stack of a real ECU.
+The user connects several virtual ECUs, possibly exported from different tools, via their Bus Terminals to build a virtual vehicle network.
+
+Typical goals of the user are:
+
+* Testing the interaction of distributed functions that are realized by several ECUs.
+* Testing the communication stack of an ECU, e.g., the correct packing and unpacking of signals, the transmission modes of frames, timeout monitoring or network management.
+* Executing tests earlier than with real hardware, faster than real time and on many machines in parallel, e.g., in continuous integration pipelines.
+
+Virtual ECUs containing a real communication stack typically use the Network Abstraction, because the communication stack creates and processes frames, not signals.
+Virtual ECUs that only contain the application software or use a simplified communication stack can use the Physical Signal Abstraction.
+
+From the user's perspective, the following aspects are important:
+
+* The networked FMUs should be connectable without manual mapping of variables, ideally based on the Bus Terminals and the network description file (e.g., DBC, ARXML or FIBEX).
+* The simulation results should be deterministic and reproducible.
+* The timing of the network communication should be accurate enough for the intended tests and independent from a specified importer (see <<common-choosing-the-clock-type>> in this context).
+
+==== Restbus Simulation [[common-use-cases-restbus-simulation]]
+
+In many cases, not all ECUs of a network are available as FMUs.
+In a restbus simulation, the missing ECUs are emulated by a simulation model or by the importer, which sends the frames of the missing ECUs according to the network description file and processes the frames they would receive.
+This allows testing a single ECU or a group of ECUs in an otherwise incomplete network.
+
+The user expects that a restbus simulation can be created with little effort, e.g., generated from the network description file, and that the values of the simulated signals can be stimulated from test cases or other models.
+Depending on the use case, the restbus simulation can be realized based on the Physical Signal Abstraction (stimulating signal values of frames) or the Network Abstraction (sending complete frames, including protocol-specific information such as identifiers or checksums).
+
+==== Simulation of Network Timing and Effects [[common-use-cases-bus-simulation]]
+
+For some use cases, an ideal network in which all data is delivered without delay and without errors is sufficient.
+For other use cases, the user wants to analyze the influence of the network on the system behavior.
+In this case, a Bus Simulation is used, which is either a dedicated Bus Simulation FMU or integrated into the importer.
+
+Typical questions of the user are:
+
+* How large are the latencies of frames, e.g., caused by transmission times, arbitration (CAN) or schedules (FlexRay)?
+* Is the bus load acceptable, e.g., when adding new frames or ECUs?
+* Do the end-to-end latencies of distributed functions meet their requirements?
+* How does the system behave when frames are delayed or lost?
+
+These questions require the Network Abstraction, because only Bus Operations carry the protocol information needed to simulate timing effects, e.g., arbitration based on CAN identifiers.
+The user has to be aware that the accuracy of the results depends on the level of detail of the Bus Simulation and on the Clock types used by the networked FMUs, see <<common-choosing-the-clock-type>>.
+
+==== Fault Injection and Error Handling [[common-use-cases-fault-injection]]
+
+To validate the robustness of ECUs, the user wants to test their behavior in the presence of network faults.
+Examples are:
+
+* Loss or delay of single frames to test timeout monitoring.
+* Bus errors, e.g., CAN error frames, to test the error handling of the communication stack and transitions of the error state (`Error Active`, `Error Passive`, `Bus Off`), see <<low-cut-can-realization-of-can-error-handling>>.
+* Corrupted data, e.g., wrong checksums or alive counters, to test end-to-end protection mechanisms.
+* Sleep and wakeup of networks to test network management.
+
+Such tests are difficult or even impossible to perform with real hardware in a reproducible way.
+Fault injection is typically performed by the Bus Simulation or by the importer, which manipulates, delays, discards or generates Bus Operations.
+Protocol-related faults require the Network Abstraction, while faults on signal level (e.g., invalid signal values) can also be injected using the Physical Signal Abstraction.
+
+==== Gateways and Mixed Networks [[common-use-cases-gateways]]
+
+Vehicle networks typically consist of several networks of different types, e.g., CAN, CAN FD, CAN XL, FlexRay and Ethernet, which are connected by gateway ECUs.
+The user wants to simulate such heterogeneous networks, including the routing of signals and frames between them, e.g., to test the gateway functionality or to analyze end-to-end latencies across several networks.
+
+An FMU can provide several Bus Terminals, possibly of different network types, so that a gateway ECU can be represented by a single FMU.
+
+==== Virtual Validation of Function Models [[common-use-cases-function-models]]
+
+In early development phases, functions are often developed as models without a real communication stack.
+Nevertheless, the user wants to consider the network communication, e.g., the quantization of signal values according to the network description file, the transmission times of frames or the effect of sampling.
+
+For this use case, the Physical Signal Abstraction is well suited, because the model can exchange physical signal values, while the importer or a Bus Simulation takes care of the transmission timing.
+As the development progresses, the function models can be replaced by virtual ECUs using the Network Abstraction, while the rest of the simulation remains unchanged as far as possible.
+
+==== Coupling with Hardware-in-the-Loop and Real Networks [[common-use-cases-hil]]
+
+Users also want to reuse networked FMUs in real-time environments, e.g., on Hardware-in-the-Loop (HiL) test benches, or to connect simulated networks to real networks and ECUs.
+In this case, the importer forwards Bus Operations or signal values between the FMUs and the real network interface.
+
+The user expects that the same FMUs can be used in SiL and HiL environments without modification.
+This requires that the FMUs do not rely on specific behavior of a single importer, and that they can be executed under real-time constraints, e.g., with a fixed communication step size.
+In this context, the choice of Clock types, the used FMI interface like Co-Simulation or Scheduled Execution and many other factors are particularly relevant.
+
+==== Summary of Use Cases
+
+.Use cases and suitable abstraction layers.
+[#table-use-cases-overview]
+[cols="3,2,2,4",options="header"]
+|====
+|Use case
+|Physical Signal Abstraction
+|Network Abstraction
+|Remarks
+
+|Virtual ECU integration (SiL)
+|Partially
+|Yes
+|Network Abstraction required if the virtual ECU contains a communication stack.
+
+|Restbus simulation
+|Yes
+|Yes
+|Physical Signal Abstraction for signal stimulation, Network Abstraction for protocol details.
+
+|Simulation of network timing and effects
+|Limited
+|Yes
+|Accuracy depends on the Bus Simulation and the Clock types.
+
+|Fault injection and error handling
+|Signal faults only
+|Yes
+|Protocol-related faults require Bus Operations.
+
+|Gateways and mixed networks
+|Yes
+|Yes
+|One FMU can provide several Bus Terminals.
+
+|Virtual validation of function models
+|Yes
+|Possible
+|Typical starting point in early development phases.
+
+|Coupling with HiL and real networks
+|Yes
+|Yes
+|Real-time capability and fixed communication step sizes have to be considered.
+|====
+
 === Choosing the Clock Type [[common-choosing-the-clock-type]]
 
 In the FMI-LS-BUS, `fmi3Clock` variables define the Bus Communication Points, i.e., the points in time at which network data is exchanged between FMUs.
