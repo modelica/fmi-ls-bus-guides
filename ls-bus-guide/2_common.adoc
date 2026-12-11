@@ -1,3 +1,595 @@
 == Common
 
 This chapter contains details on common topics of the FMI-LS-BUS.
+
+=== Use Cases [[common-use-cases]]
+
+This section describes typical use cases of the FMI-LS-BUS from the perspective of the user, e.g., a function developer, a software integrator or a test engineer.
+Knowing these use cases helps tool vendors to understand the expectations of the users and to make appropriate implementation choices, e.g., regarding the supported abstraction layer, the Clock types or the level of detail of a Bus Simulation.
+
+==== Overview
+
+The FMI-LS-BUS enables the exchange of network data between FMUs and between FMUs and an importer in a standardized way.
+Without the layered standard, network communication had to be mapped to plain FMI variables in a tool-specific manner, which prevented the exchange of networked FMUs between tools.
+Typical users of the FMI-LS-BUS are:
+
+* *Function and software developers*, who want to test their software, e.g., the application software of an ECU, together with other ECUs and the communication network in a virtual environment.
+* *Software integrators*, who want to integrate several virtual ECUs from different suppliers and tools into a single simulation of a vehicle network.
+* *Test engineers*, who want to validate the network-related behavior of ECUs (e.g., timeouts, error handling, network management) early in the development process and in a reproducible way.
+* *System engineers*, who want to evaluate the influence of the communication network (e.g., latencies, bus load) on the behavior of the overall system.
+
+The use cases described in the following sections are not mutually exclusive.
+Real-world simulations often combine several of them, e.g., virtual ECUs together with a restbus simulation and a Bus Simulation.
+It should also be noted that the use cases described here do not claim to be exhaustive.
+
+The FMI-LS-BUS provides two abstraction layers, which address different use cases:
+
+* The *Physical Signal Abstraction* (High-Cut) exchanges the physical values of signals contained in frames or PDUs.
+It is suited for use cases where the content of the network communication is of interest, but not its protocol details.
+* The *Network Abstraction* (Low-Cut) exchanges Bus Operations, e.g., the transmission of frames, confirmations, arbitration losses, bus errors or wakeups.
+It is suited for use cases where protocol details, the timing of the communication or the behavior of the communication stack are of interest.
+
+==== Virtual ECU Integration and Software-in-the-Loop Testing [[common-use-cases-virtual-ecu]]
+
+The most common use case is the integration of virtual ECUs into a Software-in-the-Loop (SiL) simulation.
+A virtual ECU is an FMU that contains the application software and, depending on the level of detail, parts of or the complete basic software including the communication stack of a real ECU.
+The user connects several virtual ECUs, possibly exported from different tools, via their Bus Terminals to build a virtual vehicle network.
+
+Typical goals of the user are:
+
+* Testing the interaction of distributed functions that are realized by several ECUs.
+* Testing the communication stack of an ECU, e.g., the correct packing and unpacking of signals, the transmission modes of frames, timeout monitoring or network management.
+* Executing tests earlier than with real hardware, faster than real time and on many machines in parallel, e.g., in continuous integration pipelines.
+
+Virtual ECUs containing a real communication stack typically use the Network Abstraction, because the communication stack creates and processes frames, not signals.
+Virtual ECUs that only contain the application software or use a simplified communication stack can use the Physical Signal Abstraction.
+
+From the user's perspective, the following aspects are important:
+
+* The networked FMUs should be connectable without manual mapping of variables, ideally based on the Bus Terminals and the network description file (e.g., DBC, ARXML or FIBEX).
+* The simulation results should be deterministic and reproducible.
+* The timing of the network communication should be accurate enough for the intended tests and independent from a specified importer (see <<common-choosing-the-clock-type>> in this context).
+
+==== Restbus Simulation [[common-use-cases-restbus-simulation]]
+
+In many cases, not all ECUs of a network are available as FMUs.
+In a restbus simulation, the missing ECUs are emulated by a simulation model or by the importer, which sends the frames of the missing ECUs according to the network description file and processes the frames they would receive.
+This allows testing a single ECU or a group of ECUs in an otherwise incomplete network.
+
+The user expects that a restbus simulation can be created with little effort, e.g., generated from the network description file and that the values of the simulated signals can be stimulated from test cases or other models.
+Depending on the use case, the restbus simulation can be realized based on the Physical Signal Abstraction (stimulating signal values of frames) or the Network Abstraction (sending complete frames, including protocol-specific information such as identifiers or checksums).
+
+==== Simulation of Network Timing and Effects [[common-use-cases-bus-simulation]]
+
+For some use cases, an ideal network in which all data is delivered without delay and without errors is sufficient.
+For other use cases, the user wants to analyze the influence of the network on the system behavior.
+In this case, a Bus Simulation is used, which is either a dedicated Bus Simulation FMU or integrated into the importer.
+
+Typical questions of the user are:
+
+* How large are the latencies of frames, e.g., caused by transmission times, arbitration (CAN) or schedules (FlexRay)?
+* Is the bus load acceptable, e.g., when adding new frames or ECUs?
+* Do the end-to-end latencies of distributed functions meet their requirements?
+* How does the system behave when frames are delayed or lost?
+
+These questions require the Network Abstraction, because only Bus Operations carry the protocol information needed to simulate timing effects, e.g., arbitration based on CAN identifiers.
+The user has to be aware that the accuracy of the results depends on the level of detail of the Bus Simulation and on the Clock types used by the networked FMUs, see <<common-choosing-the-clock-type>>.
+
+==== Fault Injection and Error Handling [[common-use-cases-fault-injection]]
+
+To validate the robustness of ECUs, the user wants to test their behavior in the presence of network faults.
+Examples are:
+
+* Loss or delay of single frames to test timeout monitoring.
+* Bus errors, e.g., CAN error frames, to test the error handling of the communication stack and transitions of the error state (`Error Active`, `Error Passive`, `Bus Off`), see <<low-cut-can-realization-of-can-error-handling>>.
+* Corrupted data, e.g., wrong checksums or alive counters, to test end-to-end protection mechanisms.
+* Sleep and wakeup of networks to test network management.
+
+Such tests are difficult or even impossible to perform with real hardware in a reproducible way.
+Fault injection is typically performed by the Bus Simulation or by the importer, which manipulates, delays, discards or generates Bus Operations.
+Protocol-related faults require the Network Abstraction, while faults on signal level (e.g., invalid signal values) can also be injected using the Physical Signal Abstraction.
+
+==== Gateways and Mixed Networks [[common-use-cases-gateways]]
+
+Vehicle networks typically consist of several networks of different types, e.g., CAN, CAN FD, CAN XL, FlexRay and Ethernet, which are connected by gateway ECUs.
+The user wants to simulate such heterogeneous networks, including the routing of signals and frames between them, e.g., to test the gateway functionality or to analyze end-to-end latencies across several networks.
+
+An FMU can provide several Bus Terminals, possibly of different network types, so that a gateway ECU can be represented by a single FMU.
+
+==== Virtual Validation of Function Models [[common-use-cases-function-models]]
+
+In early development phases, functions are often developed as models without a real communication stack.
+Nevertheless, the user wants to consider the network communication, e.g., the quantization of signal values according to the network description file, the transmission times of frames or the effect of sampling.
+
+For this use case, the Physical Signal Abstraction is well suited, because the model can exchange physical signal values, while the importer or a Bus Simulation takes care of the transmission timing.
+Depending on the goals of the simulation, the Physical Signal Abstraction can remain the appropriate choice throughout the development or parts of the simulation can be replaced by virtual ECUs using the Network Abstraction, see <<common-choosing-the-abstraction-layer>>.
+
+==== Coupling with Hardware-in-the-Loop and Real Networks [[common-use-cases-hil]]
+
+Users also want to reuse networked FMUs in real-time environments, e.g., on Hardware-in-the-Loop (HiL) test benches or to connect simulated networks to real networks and ECUs.
+In this case, the importer forwards Bus Operations or signal values between the FMUs and the real network interface.
+
+The user expects that the same FMUs can be used in SiL and HiL environments without modification.
+This requires that the FMUs do not rely on specific behavior of a single importer and that they can be executed under real-time constraints, e.g., with a fixed communication step size.
+In this context, the choice of Clock types, the used FMI interface like Co-Simulation or Scheduled Execution and many other factors are particularly relevant.
+
+==== Summary of Use Cases
+
+.Use cases and suitable abstraction layers.
+[#table-use-cases-overview]
+[cols="3,2,2,4",options="header"]
+|====
+|Use case
+|Physical Signal Abstraction
+|Network Abstraction
+|Remarks
+
+|Virtual ECU integration (SiL)
+|Partially
+|Yes
+|Network Abstraction required if the virtual ECU contains a communication stack.
+
+|Restbus simulation
+|Yes
+|Yes
+|Physical Signal Abstraction for signal stimulation, Network Abstraction for protocol details.
+
+|Simulation of network timing and effects
+|Limited
+|Yes
+|Accuracy depends on the Bus Simulation and the Clock types.
+
+|Fault injection and error handling
+|Signal faults only
+|Yes
+|Protocol-related faults require Bus Operations.
+
+|Gateways and mixed networks
+|Yes
+|Yes
+|One FMU can provide several Bus Terminals.
+
+|Virtual validation of function models
+|Yes
+|Possible
+|Exchange of physical signal values without communication stack.
+
+|Coupling with HiL and real networks
+|Yes
+|Yes
+|Real-time capability and fixed communication step sizes have to be considered.
+|====
+
+=== Choosing the Abstraction Layer [[common-choosing-the-abstraction-layer]]
+
+The FMI-LS-BUS provides two abstraction layers and either layer is a simplified or preliminary version of the other.
+Both are complete and equally valid ways to represent network communication and each has its own strengths.
+In particular, it is a misconception that a project always starts with the Physical Signal Abstraction and inevitably ends with the Network Abstraction.
+Naturally, the two abstraction layers can transition into one another; for instance, a project might begin with Physical Signal Abstraction and, at a specific stage of development, shift to Network Abstraction.
+The appropriate layer depends on the question the simulation is intended to answer and on what the FMU contains, not on the maturity of the project.
+
+==== Reasons for the Physical Signal Abstraction
+
+* The content of the communication, i.e., the physical signal values, is of interest, but not the protocol details.
+* The FMU contains application software or a function model without a communication stack.
+* Signals are directly accessible as physical values with units, which simplifies connecting, plotting and stimulating them.
+* Implementation effort for the FMU and the importer is low and the FMUs are easy to connect to non-networked models.
+* Fewer Bus Communication Points and no Bus Operation processing typically result in a faster simulation.
+
+==== Reasons for the Network Abstraction
+
+* The FMU contains a communication stack that creates and processes frames, e.g., a virtual ECU with basic software.
+* Protocol details are relevant, e.g., identifiers, checksums, alive counters, end-to-end protection, network management or transport protocols.
+* Network effects such as arbitration, bus load, transmission times, bus errors or wakeups have to be simulated or injected, see <<common-use-cases-bus-simulation>> and <<common-use-cases-fault-injection>>.
+* Frames are forwarded unchanged, e.g., by gateways or when coupling to real networks.
+* The importer should not need to interpret the content of frames, because packing and unpacking of signals is done inside the FMU.
+
+==== Making the Decision
+
+The following questions help to select the abstraction layer.
+It should be explicitly mentioned here, however, that the choice of abstraction layer is highly project-specific and individual and may vary depending on the goals and constraints of the simulation:
+
+. Does the FMU contain a communication stack or must protocol information be exchanged?
++
+-> Use the Network Abstraction.
+. Must network effects (timing, arbitration, errors) be simulated or injected?
++
+-> Use the Network Abstraction.
+. Otherwise, i.e., only the signal values and their timing at frame level are of interest:
++
+-> Use the Physical Signal Abstraction.
+
+The choice is not final for the whole simulation or the whole project:
+
+* A project can start and remain with the Network Abstraction, e.g., when existing ECU software including its communication stack is integrated from the beginning.
+* A project can remain with the Physical Signal Abstraction, e.g., for system-level studies or function development, where protocol details do not add any value.
+* Both layers can be combined in one simulation, e.g., function models using the Physical Signal Abstraction together with virtual ECUs using the Network Abstraction.
+In this case, the importer or a dedicated FMU converts between signals and frames based on the network description file.
+* The layer can also be changed in both directions, e.g., a detailed Network Abstraction model can be replaced by a Physical Signal Abstraction model.
+
+[NOTE]
+.Summary
+====
+* Choose the abstraction layer based on the purpose of the simulation and the content of the FMU, not on the development phase.
+* Use the Physical Signal Abstraction if signal values are of interest and the Network Abstraction if protocol details or network effects are of interest.
+* Both layers can be combined and moving from High-Cut to Low-Cut is only one of several possible paths.
+====
+
+=== Choosing the Clock Type [[common-choosing-the-clock-type]]
+
+In the FMI-LS-BUS, `fmi3Clock` variables define the Bus Communication Points, i.e., the points in time at which network data is exchanged between FMUs.
+The layered standard allows several Clock types for this purpose, but does not prescribe a single one.
+This section provides guidance on which Clock type to select for which use case  and explains the consequences of each choice for accuracy, performance and the requirements on the FMU importer.
+The normative rules can be found in the https://modelica.github.io/fmi-ls-bus/main/#common-concepts-general-recommendations[General Recommendations regarding Clocks], in the https://modelica.github.io/fmi-ls-bus/main/#high-cut-clock-variables[Clocks] section of the Physical Signal Abstraction and in the https://modelica.github.io/fmi-ls-bus/main/#low-cut-tx-clocks[Tx Clocks] and https://modelica.github.io/fmi-ls-bus/main/#low-cut-rx-clocks[Rx Clocks] sections of the Network Abstraction.
+
+==== Overview of the Clock Types
+
+FMI 3.0 distinguishes between `time-based` Clocks and `triggered` Clocks.
+For `time-based` Clocks, the FMU announces the times of Clock activations and the importer is responsible for activating the Clock at these times.
+For this reason, `time-based` Clocks always have `causality="input"`, even if they are used by an FMU for sending data.
+For `triggered` Clocks with `causality="output"`, the FMU activates the Clock itself and the importer only learns about the activation after it has happened.
+
+The following table summarizes the Clock types relevant for the FMI-LS-BUS:
+
+.Clock types and their properties in the context of the FMI-LS-BUS.
+[#table-clock-type-overview]
+[cols="2,2,4,4",options="header"]
+|====
+|Clock type
+|`intervalVariability`
+|When is the next activation known?
+|Typical use in the FMI-LS-BUS
+
+|`periodic`
+|`constant`
+|Defined in the `modelDescription.xml` and never changes.
+|Strictly cyclic frames with a fixed cycle time, e.g., cyclic CAN frames from a network description file.
+
+|`periodic`
+|`fixed`
+|Fixed during `Initialization Mode`, then constant.
+|Cyclic frames whose cycle time is a (structural) parameter of the FMU or is derived from a network description file at initialization.
+
+|`periodic`
+|`tunable`
+|Can change in any `Event Mode`.
+|Cyclic frames whose cycle time changes during simulation, e.g., fast/slow transmission modes.
+
+|`aperiodic`
+|`changing`
+|The next interval is provided by the FMU each time the Clock ticked.
+|Event-driven transmissions where the FMU knows at each Bus Communication Point when the next one will take place.
+
+|`aperiodic`
+|`countdown`
+|Can be provided or changed in any `Event Mode`, can also be unknown.
+|Event-driven transmissions with unpredictable send times, e.g., spontaneous frames or Bus Simulations delaying frames according to their simulated transmission times.
+
+|`triggered`
+|-
+|Not known in advance. The activation is signaled at the end of `fmi3DoStep` under the condition that `early return` is not used as recommended.
+|Simple FMUs, fixed-step FMUs and in general all receiving Clocks (`Rx_Clock` and receiving frame Clocks).
+|====
+
+==== Decision Criteria
+
+The following criteria should be considered when selecting a Clock type:
+
+* *Direction of the Clock*:
+Clocks of receiving FMUs are driven by the sender.
+The selection described in this section mainly applies to sending Clocks (`Tx_Clock` in Network Abstraction, Clocks of sending frames in Physical Signal Abstraction).
+For receiving Clocks, see <<common-choosing-the-clock-type-receiving-clocks>>.
+
+* *Knowledge about the send times*:
+If the FMU knows when it will send data in the future, a `time-based` Clock allows announcing this time to the importer, which can then adapt the `communicationStepSize` of all networked FMUs to hit this time exactly.
+If the send times are not known in advance, a `countdown` Clock or a `triggered` Clock has to be used.
+
+* *Required timing accuracy*:
+`time-based` Clocks allow Bus Communication Points at arbitrary times, independent of the communication step size chosen by the importer.
+With `triggered` Clocks, Bus Communication Points always coincide with regular communication points, i.e., the timing of the network communication is quantized to the communication step size.
+
+* *Simulation performance*:
+Each Bus Communication Point requires entering the `Event Mode` and potentially reduces the `communicationStepSize` of all networked FMUs.
+Buffering several Bus Operations or signal values and transmitting them together reduces the number of `Event Mode` entries at the cost of timing accuracy, see https://modelica.github.io/fmi-ls-bus/main/#low-cut-tx-rx-data-variables[Tx/Rx Data Variables].
+
+* *Step size capabilities of the FMU*:
+`time-based` Clocks with arbitrary activation times require variable communication step sizes.
+FMUs using such Clocks should therefore set `canHandleVariableCommunicationStepSize="true"`.
+FMUs that only support a fixed step size should use `triggered` Clocks or `periodic` Clocks whose interval is a multiple of the fixed step size.
+
+* *Role of the FMU*:
+Network FMUs (e.g., virtual ECUs) and Bus Simulations (Bus Simulation FMUs or importers with integrated bus simulation) have different needs, see <<common-choosing-the-clock-type-recommendations>>.
+
+* *Capabilities of the importer*:
+All Clock types are part of FMI 3.0.
+However, the effort for the importer differs: `constant` Clocks can be scheduled from the `modelDescription.xml` alone, while `countdown` Clocks require querying the intervals in every `Event Mode`.
+If the target importers are known, their supported Clock types should be considered.
+
+==== Decision Guide [[common-choosing-the-clock-type-decision-guide]]
+
+The following questions can be used to select the Clock type for a sending Clock.
+Proceed from top to bottom and use the first matching answer:
+
+. Can the FMU only be executed with a fixed communication step size or is a timing accuracy equal to the communication step size of the importer sufficient?
++
+-> Use a `triggered` output Clock.
+. Is data sent strictly cyclic with a cycle time known when the FMU is exported?
++
+-> Use a `periodic` Clock with `intervalVariability="constant"`.
+. Is data sent strictly cyclic with a cycle time known at the latest at the end of `Initialization Mode`?
++
+-> Use a `periodic` Clock with `intervalVariability="fixed"`.
+. Is data sent cyclically, but the cycle time changes during the simulation?
++
+-> Use a `periodic` Clock with `intervalVariability="tunable"`.
+. Does the FMU know the time of the next transmission each time a transmission takes place?
++
+-> Use an `aperiodic` Clock with `intervalVariability="changing"`.
+. Otherwise, i.e., transmissions are event-driven and the time of the next transmission becomes known at arbitrary points in time:
++
+-> Use an `aperiodic` Clock with `intervalVariability="countdown"`.
+
+The resulting Clock types are ordered from the least to the most flexible one.
+In general, the least flexible Clock type that still fulfills the requirements should be chosen, because it provides the importer with the most information for scheduling.
+If in doubt, `countdown` is the most versatile `time-based` Clock type and can represent all of the other send patterns, at the cost of more frequent interaction with the importer.
+
+[NOTE]
+.Multiple send patterns on one Clock
+====
+In the Network Abstraction, there is exactly one `Tx_Clock` per https://modelica.github.io/fmi-ls-bus/main/#low-cut-bus-terminal[Bus Terminal].
+This single Clock must cover all Bus Operations sent on this network, e.g., cyclic frames with different cycle times, spontaneous frames and Bus Operations like `Status` or `Wakeup`.
+For a Network FMU with mixed send patterns, an `aperiodic` `countdown` Clock (or a `triggered` Clock) is therefore usually the appropriate choice.
+A `periodic` `Tx_Clock` is only suitable if all transmissions can be aligned to a common period, e.g., the greatest common divisor of all cycle times, possibly combined with buffering of Bus Operations.
+
+In the Physical Signal Abstraction, each frame has its own Clock (`TransmissionClock`), so the Clock type can be selected individually per frame, e.g., based on the send type defined in the network description file.
+====
+
+==== Recommendations for Typical Scenarios [[common-choosing-the-clock-type-recommendations]]
+
+===== Network FMU with Accurate Timing
+
+A Network FMU that wants to transmit data at exactly the times computed by its internal scheduler (e.g., the task scheduler of a virtual ECU) should use an `aperiodic` `countdown` `Tx_Clock`.
+As soon as the FMU knows that it will send data, it announces the remaining time until the transmission via `fmi3GetIntervalDecimal`.
+The importer then selects the communication step sizes of all networked FMUs such that this time is hit exactly.
+Since a new interval can only be announced in `Event Mode`, the FMU has to request entering the `Event Mode` by returning from `fmi3DoStep` with `eventHandlingNeeded = fmi3True` if a new transmission time becomes known during a step.
+How an FMU can determine future transmission times is described in <<common-countdown-transmission-times>>.
+
+The following code shows a simplified implementation of `fmi3GetIntervalDecimal` for a `countdown` `Tx_Clock`:
+
+[source,c]
+.Announcing the next transmission time with a countdown Tx_Clock
+----
+fmi3Boolean TxPending = fmi3False;      // <1>
+fmi3Boolean TxAnnounced = fmi3False;
+fmi3Float64 NextTxTime;
+
+fmi3Status fmi3GetIntervalDecimal(fmi3Instance instance,
+                                  const fmi3ValueReference valueReferences[],
+                                  size_t nValueReferences,
+                                  fmi3Float64 intervals[],
+                                  fmi3IntervalQualifier qualifiers[]) {
+    for (size_t i = 0; i < nValueReferences; i++) {
+        if (valueReferences[i] == TX_CLOCK_REFERENCE) {
+            if (TxPending && !TxAnnounced) {
+                intervals[i] = NextTxTime - CurrentTime;    // <2>
+                qualifiers[i] = fmi3IntervalChanged;
+                TxAnnounced = fmi3True;
+            } else if (TxPending) {
+                qualifiers[i] = fmi3IntervalUnchanged;      // <3>
+            } else {
+                qualifiers[i] = fmi3IntervalNotYetKnown;    // <4>
+            }
+        }
+    }
+    return fmi3OK;
+}
+----
+<1> State set by the FMU when a new transmission is scheduled; reset when the `Tx_Clock` ticked.
+<2> The interval of a `countdown` Clock is relative to the time of the current `Event Mode`.
+<3> The transmission was already announced in a previous `Event Mode`.
+<4> No transmission scheduled.
+
+This setup provides the highest timing accuracy, but may lead to frequent `Event Mode` entries and small communication step sizes.
+To balance accuracy and performance, the FMU can buffer several Bus Operations and announce a common transmission time, e.g., controlled by a (structural) parameter.
+
+===== Network FMU with Cyclic Communication
+
+If a Network FMU sends its data strictly cyclic, a `periodic` Clock should be used.
+Depending on when the cycle time is known, `constant`, `fixed` or `tunable` is selected (see <<common-choosing-the-clock-type-decision-guide>>).
+The importer can then plan all Bus Communication Points in advance, which allows efficient scheduling.
+
+[source,xml]
+.Periodic Tx_Clock with a constant interval of 10 ms
+----
+<Clock name="Powertrain.Tx_Clock" valueReference="1004"
+    causality="input" variability="discrete"
+    intervalVariability="constant" intervalDecimal="0.01"/>
+----
+
+If no Bus Operations are pending at a Bus Communication Point, the `Tx_Data` variable is returned with a size of zero.
+
+===== Simple or Fixed-Step Network FMU
+
+FMUs that cannot handle variable communication step sizes or for which a timing accuracy equal to the communication step size is sufficient, should use a `triggered` output Clock.
+All Bus Operations created during a `fmi3DoStep` are buffered and transmitted at the end of the step.
+The FMU signals pending data by returning from `fmi3DoStep` with `eventHandlingNeeded = fmi3True` and activates the Clock in `fmi3GetClock`.
+In the Network Abstraction, a `triggered` `Tx_Clock` must not be activated together with an early return, see https://modelica.github.io/fmi-ls-bus/main/#low-cut-tx-triggered-clocks[Triggered Tx Clocks].
+An implementation of this approach is shown in <<low-cut-can-getting-started-with-can>>.
+
+[source,xml]
+.Triggered Tx_Clock
+----
+<Clock name="Powertrain.Tx_Clock" valueReference="1004"
+    causality="output" variability="discrete"
+    intervalVariability="triggered"/>
+----
+
+This is the simplest Clock type to implement in an FMU and it does not force other FMUs to reduce their communication step sizes.
+However, the timing of the network communication is determined by the importer and not by the FMU.
+Note that the https://modelica.github.io/fmi-ls-bus/main/#common-concepts-general-recommendations[General Recommendations regarding Clocks] strongly recommend avoiding `triggered` output Clocks in general, because an activation at an early return would require rolling back other FMUs.
+This problem does not occur if the Clock is only activated at the end of a regular `fmi3DoStep`, as required for the Network Abstraction.
+
+===== Bus Simulation
+
+A Bus Simulation (Bus Simulation FMU or importer with integrated bus simulation) receives Bus Operations from the Network FMUs and forwards them, potentially delayed by the simulated transmission time, to the receiving Network FMUs.
+Since the delivery time depends on the received Bus Operations and the simulated bus state (e.g., baud rate, bus load and arbitration), it is only known at runtime.
+Therefore, a Bus Simulation should use an `aperiodic` `countdown` `Tx_Clock` for each Bus Terminal, as shown in the https://modelica.github.io/fmi-ls-bus/main/#low-cut-tx-time-based-clocks[example of the layered standard].
+In case of an idealized bus, the announced interval can be zero, so that Bus Operations are forwarded within the same `Event Mode`.
+
+A Bus Simulation that is intended to be used with fixed-step Network FMUs only and that does not simulate timing effects, can also use `triggered` Tx Clocks.
+
+===== Physical Signal Abstraction
+
+In the Physical Signal Abstraction, each frame has its own Clock.
+The Clock type of a sending frame should reflect the send type of the frame as defined in the network description file:
+
+* Cyclic frames: `periodic` Clock with the cycle time of the frame, e.g., `constant` if the cycle time is fixed in the network description file.
+* Spontaneous (event-driven) frames: `aperiodic` `countdown` Clock for accurate timing or `triggered` output Clock if a timing accuracy equal to the communication step size is sufficient.
+* Mixed frames (cyclic and on change): `aperiodic` `countdown` Clock or `triggered` output Clock.
+
+Since signal variables only hold the last value, multiple transmissions of a frame within one Clock interval cannot be represented, i.e., only the last value is received.
+If all intermediate values are relevant, the Clock must be activated for each transmission.
+
+==== Receiving Clocks [[common-choosing-the-clock-type-receiving-clocks]]
+
+For receiving Clocks (`Rx_Clock` in Network Abstraction and Clocks of receiving frames in Physical Signal Abstraction), the choice is much simpler:
+
+* `triggered` input Clocks are the recommended default.
+They are activated by the importer whenever the connected sending Clock ticks, independent of the Clock type of the sender.
+This is also possible if the sending Clock is a `time-based` input Clock, because a `time-based` Clock is only a request to the importer to provide a corresponding Clock source, see https://modelica.github.io/fmi-ls-bus/main/#low-cut-tx-time-based-clocks[Time-based Tx Clocks].
+* `periodic` input Clocks can be used as an optimization if the communication schedule is static.
+In this case, the receiving Clock must match the sending Clock, so that both are scheduled for the same time instances.
+Alternatively, in the Network Abstraction, the Bus Simulation can buffer the Bus Operations for the receiving FMU and deliver them in aggregated form, so that no Bus Operation is lost.
+
+If a `periodic` receiving Clock does not match the sending Clock and no buffering takes place, data is lost.
+
+==== Summary of Recommendations
+
+.Recommended Clock types.
+[#table-clock-type-recommendations]
+[cols="3,3,4",options="header"]
+|====
+|Scenario
+|Recommended Clock type
+|Remarks
+
+|Network FMU, accurate event-driven timing
+|`aperiodic`, `countdown`
+|Highest accuracy, requires `canHandleVariableCommunicationStepSize="true"`.
+
+|Network FMU, next send time known at each transmission
+|`aperiodic`, `changing`
+|Requires `canHandleVariableCommunicationStepSize="true"`.
+
+|Network FMU, strictly cyclic communication
+|`periodic`, `constant`/`fixed`/`tunable`
+|Schedule known in advance, efficient for the importer.
+
+|Network FMU, fixed step size or simple implementation
+|`triggered` output
+|Timing quantized to the communication step size, no early return.
+
+|Bus Simulation
+|`aperiodic`, `countdown`
+|Interval reflects the simulated transmission time, zero for an ideal bus.
+
+|Receiving Clocks
+|`triggered` input
+|Alternatively `periodic`, matching the sender or combined with buffering.
+|====
+
+[NOTE]
+.Summary
+====
+* Use `time-based` Clocks for sending if accurate timing is required and `triggered` Clocks if simplicity or fixed step sizes are more important.
+* Choose the least flexible `time-based` Clock type that fulfills the requirements: `constant` < `fixed` < `tunable` < `changing` < `countdown`.
+* In the Network Abstraction, one `Tx_Clock` must cover all transmissions of a Bus Terminal, which usually leads to `countdown` or `triggered` Clocks.
+* Bus Simulations should use `countdown` Tx Clocks.
+* Receiving Clocks should be `triggered` input Clocks.
+* Buffering of Bus Operations allows trading timing accuracy for simulation performance with every Clock type.
+* Networked FMUs must set `hasEventMode="true"`.
+====
+
+=== Determining Future Transmission Times in Network FMUs [[common-countdown-transmission-times]]
+
+An `aperiodic` Clock with `intervalVariability="countdown"` provides the most accurate timing for sending data from a Network FMU, see <<common-choosing-the-clock-type-recommendations>>.
+However, it requires that the Network FMU knows a transmission time *before* it is reached, because the importer can only schedule a Bus Communication Point that has been announced in advance.
+This section describes how a Network FMU can determine future transmission times and announce them in time *without* using early return from `fmi3DoStep`.
+
+Avoiding early return keeps the FMU simple and robust: the importer never has to handle FMUs that stop in the middle of a communication step, and other FMUs never have to be rolled back.
+
+==== Basic Principle
+
+The interval of a `countdown` Clock can only be provided via `fmi3GetIntervalDecimal` (or `fmi3GetIntervalFraction`) in `Event Mode`.
+The interval is relative to the time of the current `Event Mode`, i.e., the announced transmission time must not lie in the past.
+
+Without early return, a Network FMU enters the `Event Mode` only at the following points in time:
+
+* At the end of a communication step, if the FMU returns from `fmi3DoStep` with `eventHandlingNeeded = fmi3True`.
+* When one of its Clocks ticks, e.g., its own `Tx_Clock` at a previously announced transmission time or an `Rx_Clock` when Bus Operations are received.
+
+Consequently, a transmission time `t~tx~` that becomes known at time `t~known~` within the communication step `[t~c~, t~c~ + h)` can only be announced at the end of this step, i.e., at `t~c~ + h` at the earliest.
+The transmission can therefore be announced in time, if
+
+[stem]
+++++
+t_{tx} \geq t_c + h
+++++
+
+This leads to the central concept of this section: the *look-ahead* `L = t~tx~ - t~known~`, i.e., the time between the point at which a transmission becomes known and the transmission itself.
+If the look-ahead is at least as large as the communication step size `h`, all transmissions are announced in time.
+The task of the FMU developer is therefore to find the earliest point in time at which a transmission time is known, and to maximize the look-ahead.
+
+Since the importer is not allowed to advance the FMU beyond an announced Clock tick, a communication step always ends at the next announced transmission time at the latest.
+The transmission itself takes place exactly at `t~tx~` in the `Event Mode` in which the `Tx_Clock` ticks.
+
+==== Sources of Look-Ahead in a Network FMU
+
+In practice, transmission times of a Network FMU are rarely completely unpredictable.
+The following sources provide look-ahead.
+
+===== Static Communication Schedules
+
+Many transmissions follow a schedule that is known in advance:
+
+* Cyclic frames with a cycle time and an offset defined in the network description file (e.g., DBC, ARXML or FIBEX).
+* Time-triggered protocols, e.g., the static segment of FlexRay, where the slot of each frame is defined by the cluster configuration, see <<low-cut-flexray-timing>>.
+* Repetitions of frames, e.g., a defined number of repetitions with a fixed repetition time after a change.
+
+For these transmissions, the next transmission time can be calculated at any time.
+It is announced in the `Event Mode` of the previous transmission, i.e., when the `Tx_Clock` ticks, so that the look-ahead equals the cycle time.
+
+===== Task Scheduler and Communication Stack
+
+In a virtual ECU, the application usually does not transmit data directly.
+Instead, it requests a transmission (e.g., by writing a signal), and the communication stack transmits the frame later in a cyclic task or main function, e.g., `Com_MainFunctionTx` or `Can_MainFunction_Write` in AUTOSAR.
+The same applies to minimum delay times between two transmissions of the same frame, which are defined in many communication stacks.
+
+As a consequence, the transmission time of a spontaneous frame is known as soon as the transmission is requested:
+it is the next activation time of the transmitting task or the end of the minimum delay time.
+The look-ahead is therefore at least the time between the requesting task and the next activation of the transmitting task.
+
+The task scheduler of the virtual ECU is the most important source of look-ahead.
+If the FMU contains a real or emulated operating system, the activation times of the tasks are known in advance and can be queried from the scheduler.
+
+===== Reactions to Received Bus Operations
+
+Many transmissions are reactions to received data, e.g., responses to diagnostic requests, acknowledgements in transport protocols or network management messages.
+Received Bus Operations are processed in the `Event Mode` in which the `Rx_Clock` ticks.
+If the reaction time is known at this point, e.g., because the response is sent by the next activation of the transmitting task or after a defined processing time, the transmission time can be announced in the same `Event Mode`.
+
+===== Modeled Latencies
+
+If the software inside the FMU transmits data immediately, a latency can be modeled explicitly between the request of a transmission and the transmission on the network.
+Examples are the processing time of the communication controller or driver, a configurable transmission delay or the execution time of the task that requests the transmission.
+Such a latency is often present in the real system anyway and makes the simulation more realistic.
+
+The latency should be configurable, e.g., by a (structural) parameter, so that the user can adapt the look-ahead to the communication step size used in the simulation.
+
+[NOTE]
+.Summary
+====
+* A `countdown` Clock requires that the Network FMU knows a transmission time before it is reached and announces it in `Event Mode`.
+* Without early return, a transmission time can only be announced at the end of a communication step or when one of the FMU's Clocks ticks.
+* Typical sources of look-ahead are static schedules, the task scheduler and communication stack of a virtual ECU, reactions to received Bus Operations and modeled latencies.
+====

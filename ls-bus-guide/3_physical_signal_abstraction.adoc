@@ -1,3 +1,365 @@
 == Physical Signal Abstraction ("High-Cut")
 
 This chapter contains details on common topics of the Physical Signal Abstraction layer.
+
+=== Getting Started [[high-cut-getting-started]]
+
+This section gives an overview of the structure of an FMU using the Physical Signal Abstraction and shows a minimal implementation for sending and receiving signals.
+The examples are based on the `Powertrain.dbc` example of the https://modelica.github.io/fmi-ls-bus/main/#high-cut-examples-can-bus-databases[layered standard], where the FMU represents the node `ECU`, which sends the frame `ecuState` and receives the frames `tcuSensors` and `tcuState`.
+
+==== Structure of the FMU Interface
+
+In the Physical Signal Abstraction, each network signal is represented by its own FMU variable carrying the physical value of the signal.
+These variables are structured hierarchically using terminals in `terminalsAndIcons.xml`:
+
+* A *Bus Terminal* (`terminalKind="org.fmi-ls-bus.network-terminal"`) represents one network, e.g., `Powertrain`, see https://modelica.github.io/fmi-ls-bus/main/#high-cut-bus-terminal[Bus Terminal].
+* A *Frame Terminal* (`terminalKind="org.fmi-ls-bus.frame-terminal"`) represents one frame of this network and references the Clock of this frame with the `memberName` `TransmissionClock`, see https://modelica.github.io/fmi-ls-bus/main/#high-cut-frame-terminal[Frame Terminal].
+* A *PDU Terminal* (`terminalKind="org.fmi-ls-bus.pdu-terminal"`) represents one PDU of a frame, see https://modelica.github.io/fmi-ls-bus/main/#high-cut-pdu-terminal[PDU Terminal].
+For network types without PDUs, e.g., CAN, a synthetic PDU with the same name as its frame is used.
+* *Terminal Member Variables* with `variableKind="signal"` reference the signal variables of a PDU, see https://modelica.github.io/fmi-ls-bus/main/#high-cut-terminal-member-variable-for-signals[Terminal Member Variable for Signals].
+
+All signal variables of a frame are clocked by the `TransmissionClock` of this frame and share the same causality.
+In addition, the FMU has to provide the following:
+
+* The layered standard manifest file `/extra/org.fmi-standard.fmi-ls-bus/fmi-ls-manifest.xml`.
+* The Co-Simulation attribute `hasEventMode="true"`, since Clocks are only active in `Event Mode`.
+* Optionally, the network description files in `/extra/org.fmi-standard.fmi-ls-bus`, see <<high-cut-deriving-the-interface>>.
+
+[NOTE]
+.Checklist for a Physical Signal Abstraction FMU
+====
+* Manifest file present and `isBusSimulationFMU` set correctly.
+* `hasEventMode="true"` set.
+* One Bus Terminal per network, one Frame Terminal per frame, one PDU Terminal per PDU.
+* One `TransmissionClock` per Frame Terminal.
+* All signal variables of a frame clocked by its `TransmissionClock` and with the same causality.
+====
+
+==== Sending Signals
+
+For sending the frame `ecuState` cyclically every 10 ms, a `periodic` Clock with a `constant` interval is used, see <<common-choosing-the-clock-type>>.
+Since this is a `time-based` Clock, it has `causality="input"`, although the signals clocked by it are outputs.
+
+[source,xml]
+.Sending frame with a periodic Clock
+----
+<Clock name="Powertrain.ecuState_Clock" valueReference="1016"
+    causality="input" variability="discrete"
+    intervalVariability="constant" intervalDecimal="0.01"/>
+<Float64 name="Powertrain.ecuState.ecuState.accelPedal" valueReference="1012"
+    causality="output" variability="discrete" start="0" clocks="1016"/>
+<Float64 name="Powertrain.ecuState.ecuState.k15" valueReference="1013"
+    causality="output" variability="discrete" start="0" clocks="1016"/>
+...
+----
+
+The importer activates the Clock at every tick in `Event Mode` via `fmi3SetClock` and then retrieves the clocked output variables via `fmi3GetFloat64`.
+The FMU should sample all signal values of the frame at the time the Clock is activated, so that a consistent set of values is transmitted, see <<high-cut-timing-and-consistency>>.
+
+[source,c]
+.Sampling and providing the signal values of a sending frame
+----
+fmi3Boolean EcuStateClockActive = fmi3False;
+fmi3Float64 EcuStateTx[4];                                  // <1>
+
+fmi3Status fmi3SetClock(fmi3Instance instance,
+                        const fmi3ValueReference valueReferences[],
+                        size_t nValueReferences,
+                        const fmi3Clock values[]) {
+    for (size_t i = 0; i < nValueReferences; i++) {
+        if (valueReferences[i] == ECU_STATE_CLOCK_REFERENCE && values[i]) {
+            EcuStateClockActive = fmi3True;
+            EcuStateTx[0] = Model.accelPedal;               // <2>
+            EcuStateTx[1] = Model.k15;
+            EcuStateTx[2] = Model.oilTemp;
+            EcuStateTx[3] = Model.radiatorTemp;
+        }
+        ...
+    }
+    return fmi3OK;
+}
+
+fmi3Status fmi3GetFloat64(fmi3Instance instance,
+                          const fmi3ValueReference valueReferences[],
+                          size_t nValueReferences,
+                          fmi3Float64 values[],
+                          size_t nValues) {
+    for (size_t i = 0; i < nValueReferences; i++) {
+        if (IsEcuStateSignal(valueReferences[i])) {
+            values[i] = EcuStateTx[SignalIndex(valueReferences[i])];   // <3>
+        }
+        ...
+    }
+    return fmi3OK;
+}
+----
+<1> Values of the signals transmitted with the last activation of the Clock.
+<2> All signals of the frame are sampled at the same time, i.e., when the Clock is activated.
+<3> The clocked output variables are only retrieved by the importer while the Clock is active.
+
+==== Receiving Signals
+
+For receiving the frame `tcuSensors`, a `triggered` input Clock is used, see <<common-choosing-the-clock-type-receiving-clocks>>.
+The importer activates this Clock whenever the Clock of the sending frame ticks and then sets the clocked input variables.
+
+[source,xml]
+.Receiving frame with a triggered Clock
+----
+<Clock name="Powertrain.tcuSensors_Clock" valueReference="1007"
+    causality="input" variability="discrete" intervalVariability="triggered"/>
+<Float64 name="Powertrain.tcuSensors.tcuSensors.vCar" valueReference="1005"
+    causality="input" variability="discrete" start="0" clocks="1007"/>
+<Float64 name="Powertrain.tcuSensors.tcuSensors.oilTemp" valueReference="1006"
+    causality="input" variability="discrete" start="20" clocks="1007"/>
+----
+
+The received values should not be used directly in `fmi3SetFloat64`, because the importer may set the signals of a frame in several calls.
+Instead, they are stored in a receive buffer and taken over together, e.g., in `fmi3UpdateDiscreteStates`.
+
+[source,c]
+.Taking over the signal values of a receiving frame
+----
+fmi3Boolean TcuSensorsClockActive = fmi3False;            // <1>
+fmi3Float64 TcuSensorsRx[2];
+
+fmi3Status fmi3SetFloat64(fmi3Instance instance,
+                          const fmi3ValueReference valueReferences[],
+                          size_t nValueReferences,
+                          const fmi3Float64 values[],
+                          size_t nValues) {
+    for (size_t i = 0; i < nValueReferences; i++) {
+        if (IsTcuSensorsSignal(valueReferences[i])) {
+            TcuSensorsRx[SignalIndex(valueReferences[i])] = values[i];  // <2>
+        }
+        ...
+    }
+    return fmi3OK;
+}
+
+fmi3Status fmi3UpdateDiscreteStates(fmi3Instance instance, ...) {
+    if (TcuSensorsClockActive) {
+        Model.vCar    = TcuSensorsRx[0];                    // <3>
+        Model.oilTemp = TcuSensorsRx[1];
+        OnTcuSensorsReceived();                             // <4>
+        TcuSensorsClockActive = fmi3False;
+    }
+    ...
+}
+----
+<1> Set to `fmi3True` in `fmi3SetClock` when the importer activates the Clock, analogous to the sending example.
+<2> Store the received values in a buffer.
+<3> Take over all signal values of the frame at once.
+<4> Optionally notify the model about the reception, e.g., to restart a timeout monitoring.
+
+Between two activations of the Clock, the received values remain unchanged, i.e., the FMU holds the last received value.
+
+=== Deriving the Interface from Network Description Files [[high-cut-deriving-the-interface]]
+
+In most cases, the interface of a Physical Signal Abstraction FMU is not defined manually, but generated from a network description file such as DBC, LDF, FIBEX or ARXML.
+This section gives recommendations for this generation.
+The normative rules can be found in https://modelica.github.io/fmi-ls-bus/main/#high-cut-network-description-files[Network Description Files] and https://modelica.github.io/fmi-ls-bus/main/#high-cut-terminal-definitions[Terminal Definitions].
+
+==== Networks and Nodes
+
+* *One network - one file*: Each network is described by exactly one network description file.
+The case-sensitive root name of the file, e.g., `Powertrain` for `Powertrain.dbc`, is used as the name of the Bus Terminal and as the prefix of all variable names.
+* *Node selection*: The FMU represents one or more nodes of the network description file.
+These nodes are listed in the `<Annotation>` element of the Bus Terminal.
+The causality of each frame follows from the selected nodes: frames sent by a selected node are outputs, frames received by a selected node are inputs.
+* *Frames sent and received inside the FMU*: If a frame is sent by one selected node and received by another selected node, it is defined as output only.
+The reception has to be handled internally in the FMU.
+* *File format*: For CAN, ARXML should be preferred over DBC, because DBC lacks some frame and PDU properties, which are only available via non-standard extensions.
+
+Shipping the network description file with the FMU is optional, but recommended.
+It allows the importer to check the consistency of connected FMUs and enables a conversion between Physical Signal Abstraction and Network Abstraction, see <<common-choosing-the-abstraction-layer>>.
+If the network description file must not be shipped, e.g., for IP reasons, the FMU interface must nevertheless be consistent with it.
+
+==== Naming
+
+The layered standard recommends building the variable names as `BusName.FrameName.PDUName.SignalName`.
+This should be followed whenever possible, because:
+
+* Names of signals are only unique within a frame or PDU, e.g., `oilTemp` exists in both `tcuSensors` and `ecuState` in the `Powertrain.dbc` example.
+The hierarchical name avoids conflicts.
+* Tools that are not aware of terminals can group the variables based on their names.
+* The same naming scheme should be used for Clocks, e.g., `Powertrain.ecuState_Clock`.
+
+The following table summarizes the origin of the name parts for DBC and ARXML:
+
+.Origin of name parts.
+[#table-high-cut-naming]
+[cols="2,3,4",options="header"]
+|====
+|Name part
+|DBC
+|ARXML
+
+|`BusName`
+|Root name of the file
+|`SHORT-NAME` of the cluster and of the physical channel, separated by `.`
+
+|`FrameName`
+|Message name (`BO_`)
+|`SHORT-NAME` of the frame
+
+|`PDUName`
+|Message name (`BO_`), synthetic PDU
+|`SHORT-NAME` of the PDU
+
+|`SignalName` (`memberName`)
+|Signal name (`SG_`)
+|`SHORT-NAME` of the I-Signal
+|====
+
+Characters that are allowed in the network description file but are problematic in FMU variable names or in the target tools (e.g., spaces) should be avoided or replaced consistently, so that FMUs generated by different tools from the same file are compatible.
+
+==== Signal Properties
+
+The following properties should be taken from the network description file:
+
+* *Unit*: The unit of the variable must match the unit defined in the network description file.
+For this purpose, a corresponding `<Unit>` element should be added to the `<UnitDefinitions>` of the `modelDescription.xml`.
+Since units in DBC files are free text (e.g., `Degree C`), the unit name should be taken over unchanged and, if possible, complemented by the corresponding `<BaseUnit>` definition.
+* *Data type*: See <<high-cut-signal-values-and-data-types>>.
+* *Range*: The physical minimum and maximum values should be used for the `min` and `max` attributes of the variable.
+* *Start value*: The initial value of the signal (e.g., `GenSigStartValue` in DBC or the `INIT-VALUE` in ARXML) should be converted to its physical value and used as `start` value.
+This ensures that receiving FMUs use the same value as a real ECU before the first frame has been received.
+* *Description*: Comments from the network description file can be used as `description` of the variable.
+
+==== Clocks
+
+Each frame has its own Clock, which is referenced as `TransmissionClock` in the Frame Terminal.
+The Clock type of sending frames should be derived from the send type of the frame defined in the network description file, see <<common-choosing-the-clock-type-recommendations>>:
+
+* Cyclic frames: `periodic` Clock with the cycle time as interval, e.g., `GenMsgCycleTime` in DBC or the `TIME-PERIOD` of the cyclic timing in ARXML.
+If the cycle time is defined in the file, `intervalVariability="constant"` can be used.
+* Spontaneous frames: `aperiodic` `countdown` Clock or `triggered` output Clock.
+* Mixed frames: `aperiodic` `countdown` Clock or `triggered` output Clock.
+
+The Clocks of receiving frames should be `triggered` input Clocks.
+
+=== Signal Values and Data Types [[high-cut-signal-values-and-data-types]]
+
+The Physical Signal Abstraction transports *physical* values, i.e., the raw value transmitted on the bus is already converted using the conversion rules of the network description file.
+This makes the variables directly usable, but raises some questions regarding data types, resolution and special values.
+
+==== Choosing the Data Type
+
+The data type of a signal variable should be selected such that all physical values of the signal can be represented exactly.
+The following table gives recommendations:
+
+.Recommended data types of signal variables.
+[#table-high-cut-data-types]
+[cols="4,3,4",options="header"]
+|====
+|Signal in network description file
+|Recommended data type
+|Remarks
+
+|Integer raw value, factor `1`, offset `0`
+|`fmi3Int8` ... `fmi3Int64`, `fmi3UInt8` ... `fmi3UInt64`
+|Smallest type covering the bit length and signedness.
+
+|Integer raw value with factor or offset
+|`fmi3Float64`
+|Physical value is not necessarily an integer.
+
+|IEEE floating point signal
+|`fmi3Float32` or `fmi3Float64`
+|According to the bit length of the signal.
+
+|Single-bit signal
+|`fmi3Boolean` or `fmi3UInt8`
+|`fmi3Boolean` only if the signal has a boolean meaning.
+
+|Signal with value table
+|`fmi3Enumeration` or integer type
+|Enumeration items can be derived from the value table, see below.
+
+|Byte array signal
+|`fmi3Binary`
+|E.g., for opaque data that has no physical interpretation.
+|====
+
+If several tools generate FMUs from the same network description file, they should use the same rules to select the data type, so that the FMUs can be connected without conversion.
+If in doubt, `fmi3Float64` is a safe choice for all numerical signals, as also used in the examples of the layered standard.
+
+==== Value Tables and Enumerations
+
+Many signals have value tables that assign a meaning to raw values, e.g., `0 = Off`, `1 = On`, `3 = Error` (`VAL_` in DBC, `COMPU-METHOD` with category `TEXTTABLE` in ARXML).
+If such a signal is mapped to `fmi3Enumeration`, a `<EnumerationType>` with one `<Item>` per entry of the value table should be defined.
+The `value` of an item is the raw value, the `name` is the text from the value table.
+
+Note that value tables are often incomplete, i.e., not all raw values that can be transmitted have an entry.
+Since an enumeration variable may only hold values defined by its `<EnumerationType>`, an integer type should be used if the signal can carry values not covered by the value table.
+
+==== Resolution and Quantization
+
+On a real bus, a physical value is quantized to the resolution of the signal, i.e., the `factor` of the conversion rule, and limited to the range representable by the raw value.
+In the Physical Signal Abstraction, the signal variable can hold the unquantized value.
+
+Both behaviors can be useful:
+
+* *Quantized values* reproduce the behavior of the real network, e.g., to test the robustness of a receiving function against resolution effects.
+* *Unquantized values* are useful in early development phases or for system studies where the resolution of the network is not of interest.
+
+In practice, it must be agreed upon what type of values ​​will be transmitted, so that the sender and receiver are compatible with regard to the data being transferred.
+
+==== Invalid and Special Values
+
+Network description files often define special raw values, e.g., `0xFF` for "signal not available" or "error".
+These raw values typically lie outside the physical range of the signal.
+Since the physical value of such a special raw value can still be calculated using the conversion rule, it should be transmitted as this physical value, so that receivers can detect it in the same way as on the real network.
+
+Consequently, signal values may lie outside the `min`/`max` range defined from the network description file.
+If special values are used, the `min` and `max` attributes of the variable should cover the whole representable range of the raw value, or should not be set, so that valid FMU behavior is not reported as an error by the importer.
+
+=== Timing and Data Consistency [[high-cut-timing-and-consistency]]
+
+In the Physical Signal Abstraction, signal values are only exchanged when the `TransmissionClock` of the frame ticks.
+This section describes the consequences for the timing and the consistency of the exchanged data.
+
+==== Last Value Semantics
+
+A signal variable only holds a single value.
+If a frame is transmitted multiple times within one Clock interval, e.g., because the Clock is `periodic` while the frame is sent spontaneously in between, only the last value is received.
+For many signals, e.g., continuously changing physical quantities, this is sufficient.
+
+For signals where every single value matters, e.g., counters, events or request/response communication, the Clock must be activated for every transmission, see <<common-choosing-the-clock-type>>.
+If this is not possible or efficient, the Network Abstraction should be considered, see <<common-choosing-the-abstraction-layer>>.
+
+==== Sampling of Sending Signals
+
+The signal values of a sending frame should be sampled at the time of the Clock tick, i.e., in the `Event Mode` in which the Clock is active.
+This corresponds to the behavior of a communication stack, which reads the current signal values when the frame is transmitted.
+
+If the software inside the FMU writes a signal several times between two ticks, only the value at the time of the tick is transmitted.
+If the software inside the FMU writes signals with a different timing than the frame is transmitted, e.g., in a task with a different cycle time, the FMU should store the values written by the software and use the last written values when the Clock ticks.
+
+==== Consistency of Frames
+
+All signals of a frame are clocked by the same Clock and are therefore exchanged together in the same `Event Mode`.
+To preserve this consistency, which corresponds to the atomic transmission of a frame on a real network:
+
+* A sending FMU should sample all signals of a frame at the same time, see <<high-cut-getting-started>>.
+It should not mix values computed at different times, e.g., some from before and some from after an internal computation in the same `Event Mode`.
+* A receiving FMU should take over all signals of a frame at once, after the importer has set all of them, e.g., in `fmi3UpdateDiscreteStates`.
+It should not process the signals individually in `fmi3Set{VariableType}`, because the importer may set them in several calls and in any order.
+* Signals of different frames are not consistent with each other, unless the frames are transmitted at the same time.
+This is the same as on a real network.
+
+==== Timing of the Exchange
+
+The time at which signal values are exchanged is defined by the Clock of the sending frame.
+Without Bus Simulation, signal values are exchanged without delay, i.e., the receiving FMU sees the new values in the same `Event Mode` in which they were sent.
+Transmission delays, arbitration or bandwidth limitations are not taken into account, see https://modelica.github.io/fmi-ls-bus/main/#high-cut-limitations[Limitations].
+If such effects are of interest, a Bus Simulation can be used, which delays the signal values according to the simulated network, or the Network Abstraction can be used.
+
+[NOTE]
+.Summary
+====
+* Signal variables only hold the last value; activate the Clock for each transmission if every value matters.
+* Sample all signals of a sending frame at the time of the Clock tick.
+* Take over all signals of a receiving frame together after they have been set by the importer.
+* Without Bus Simulation, signals are exchanged without delay at the Bus Communication Point defined by the sender.
+====
