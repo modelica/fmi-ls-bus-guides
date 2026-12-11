@@ -352,6 +352,7 @@ A Network FMU that wants to transmit data at exactly the times computed by its i
 As soon as the FMU knows that it will send data, it announces the remaining time until the transmission via `fmi3GetIntervalDecimal`.
 The importer then selects the communication step sizes of all networked FMUs such that this time is hit exactly.
 Since a new interval can only be announced in `Event Mode`, the FMU has to request entering the `Event Mode` by returning from `fmi3DoStep` with `eventHandlingNeeded = fmi3True` if a new transmission time becomes known during a step.
+How an FMU can determine future transmission times is described in <<common-countdown-transmission-times>>.
 
 The following code shows a simplified implementation of `fmi3GetIntervalDecimal` for a `countdown` `Tx_Clock`:
 
@@ -507,4 +508,88 @@ If a `periodic` receiving Clock does not match the sending Clock and no bufferin
 * Receiving Clocks should be `triggered` input Clocks.
 * Buffering of Bus Operations allows trading timing accuracy for simulation performance with every Clock type.
 * Networked FMUs must set `hasEventMode="true"`.
+====
+
+=== Determining Future Transmission Times in Network FMUs [[common-countdown-transmission-times]]
+
+An `aperiodic` Clock with `intervalVariability="countdown"` provides the most accurate timing for sending data from a Network FMU, see <<common-choosing-the-clock-type-recommendations>>.
+However, it requires that the Network FMU knows a transmission time *before* it is reached, because the importer can only schedule a Bus Communication Point that has been announced in advance.
+This section describes how a Network FMU can determine future transmission times and announce them in time *without* using early return from `fmi3DoStep`.
+
+Avoiding early return keeps the FMU simple and robust: the importer never has to handle FMUs that stop in the middle of a communication step, and other FMUs never have to be rolled back.
+
+==== Basic Principle
+
+The interval of a `countdown` Clock can only be provided via `fmi3GetIntervalDecimal` (or `fmi3GetIntervalFraction`) in `Event Mode`.
+The interval is relative to the time of the current `Event Mode`, i.e., the announced transmission time must not lie in the past.
+
+Without early return, a Network FMU enters the `Event Mode` only at the following points in time:
+
+* At the end of a communication step, if the FMU returns from `fmi3DoStep` with `eventHandlingNeeded = fmi3True`.
+* When one of its Clocks ticks, e.g., its own `Tx_Clock` at a previously announced transmission time or an `Rx_Clock` when Bus Operations are received.
+
+Consequently, a transmission time `t~tx~` that becomes known at time `t~known~` within the communication step `[t~c~, t~c~ + h)` can only be announced at the end of this step, i.e., at `t~c~ + h` at the earliest.
+The transmission can therefore be announced in time, if
+
+[stem]
+++++
+t_{tx} \geq t_c + h
+++++
+
+This leads to the central concept of this section: the *look-ahead* `L = t~tx~ - t~known~`, i.e., the time between the point at which a transmission becomes known and the transmission itself.
+If the look-ahead is at least as large as the communication step size `h`, all transmissions are announced in time.
+The task of the FMU developer is therefore to find the earliest point in time at which a transmission time is known, and to maximize the look-ahead.
+
+Since the importer is not allowed to advance the FMU beyond an announced Clock tick, a communication step always ends at the next announced transmission time at the latest.
+The transmission itself takes place exactly at `t~tx~` in the `Event Mode` in which the `Tx_Clock` ticks.
+
+==== Sources of Look-Ahead in a Network FMU
+
+In practice, transmission times of a Network FMU are rarely completely unpredictable.
+The following sources provide look-ahead.
+
+===== Static Communication Schedules
+
+Many transmissions follow a schedule that is known in advance:
+
+* Cyclic frames with a cycle time and an offset defined in the network description file (e.g., DBC, ARXML or FIBEX).
+* Time-triggered protocols, e.g., the static segment of FlexRay, where the slot of each frame is defined by the cluster configuration, see <<low-cut-flexray-timing>>.
+* Repetitions of frames, e.g., a defined number of repetitions with a fixed repetition time after a change.
+
+For these transmissions, the next transmission time can be calculated at any time.
+It is announced in the `Event Mode` of the previous transmission, i.e., when the `Tx_Clock` ticks, so that the look-ahead equals the cycle time.
+
+===== Task Scheduler and Communication Stack
+
+In a virtual ECU, the application usually does not transmit data directly.
+Instead, it requests a transmission (e.g., by writing a signal), and the communication stack transmits the frame later in a cyclic task or main function, e.g., `Com_MainFunctionTx` in AUTOSAR.
+The same applies to minimum delay times between two transmissions of the same frame, which are defined in many communication stacks.
+
+As a consequence, the transmission time of a spontaneous frame is known as soon as the transmission is requested:
+it is the next activation time of the transmitting task or the end of the minimum delay time.
+The look-ahead is therefore at least the time between the requesting task and the next activation of the transmitting task.
+
+The task scheduler of the virtual ECU is the most important source of look-ahead.
+If the FMU contains a real or emulated operating system, the activation times of the tasks are known in advance and can be queried from the scheduler.
+
+===== Reactions to Received Bus Operations
+
+Many transmissions are reactions to received data, e.g., responses to diagnostic requests, acknowledgements in transport protocols or network management messages.
+Received Bus Operations are processed in the `Event Mode` in which the `Rx_Clock` ticks.
+If the reaction time is known at this point, e.g., because the response is sent by the next activation of the transmitting task or after a defined processing time, the transmission time can be announced in the same `Event Mode`.
+
+===== Modeled Latencies
+
+If the software inside the FMU transmits data immediately, a latency can be modeled explicitly between the request of a transmission and the transmission on the network.
+Examples are the processing time of the communication controller or driver, a configurable transmission delay or the execution time of the task that requests the transmission.
+Such a latency is often present in the real system anyway and makes the simulation more realistic.
+
+The latency should be configurable, e.g., by a (structural) parameter, so that the user can adapt the look-ahead to the communication step size used in the simulation.
+
+[NOTE]
+.Summary
+====
+* A `countdown` Clock requires that the Network FMU knows a transmission time before it is reached and announces it in `Event Mode`.
+* Without early return, a transmission time can only be announced at the end of a communication step or when one of the FMU's Clocks ticks.
+* Typical sources of look-ahead are static schedules, the task scheduler and communication stack of a virtual ECU, reactions to received Bus Operations and modeled latencies.
 ====
