@@ -562,7 +562,7 @@ It is announced in the `Event Mode` of the previous transmission, i.e., when the
 ===== Task Scheduler and Communication Stack
 
 In a virtual ECU, the application usually does not transmit data directly.
-Instead, it requests a transmission (e.g., by writing a signal), and the communication stack transmits the frame later in a cyclic task or main function, e.g., `Com_MainFunctionTx` in AUTOSAR.
+Instead, it requests a transmission (e.g., by writing a signal), and the communication stack transmits the frame later in a cyclic task or main function, e.g., `Com_MainFunctionTx` or `Can_MainFunction_Write` in AUTOSAR.
 The same applies to minimum delay times between two transmissions of the same frame, which are defined in many communication stacks.
 
 As a consequence, the transmission time of a spontaneous frame is known as soon as the transmission is requested:
