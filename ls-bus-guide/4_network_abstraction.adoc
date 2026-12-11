@@ -1016,3 +1016,263 @@ fmi3Status fmi3UpdateDiscreteStates(...)
 * Received Bus Operations can be processed by using the `FMI3_LS_BUS_READ_NEXT_OPERATION` macro
 * `FMI3_LS_BUS_BUFFER_INFO_RESET` allows to reset the `fmi3LsBusUtilBufferInfo` instance after processing
 ====
+
+=== Implementing a Bus Simulation [[low-cut-bus-simulation]]
+
+The previous chapters of this guide mainly focus on Network FMUs.
+This section gives recommendations for implementing the counterpart: a Bus Simulation, either as a dedicated Bus Simulation FMU or integrated into an importer, see https://modelica.github.io/fmi-ls-bus/main/#common-concepts-system-compositions[System Compositions].
+Both variants implement the same logic; only the way Bus Operations are exchanged with the Network FMUs differs.
+CAN is used as the running example, since it is the most common use case.
+The principles apply to the other bus types as well, see <<low-cut-bus-simulation-other-bus-types>>.
+
+==== Responsibilities
+
+A Bus Simulation sits between the Network FMUs and has the following responsibilities:
+
+* *Distributing* Bus Operations: `Transmit` operations received from one Network FMU are forwarded to all other Network FMUs connected to the same network, but not back to the sender.
+* *Timing*: The Bus Simulation determines when a transmitted frame is delivered, e.g., based on the baud rate and the bus load.
+For an ideal bus, the frame is delivered without delay.
+* *Arbitration*: If several frames compete for the bus, the Bus Simulation decides which frame is transmitted first, see https://modelica.github.io/fmi-ls-bus/main/#low-cut-can-arbitration[Arbitration].
+* *Bus notifications*: The Bus Simulation informs the sender about the result of a transmission via `Confirm`, `Bus Error` or `Arbitration Lost` operations, see https://modelica.github.io/fmi-ls-bus/main/#low-cut-can-bus-notification-parameter[Bus Notification Parameter].
+* *Configuration and status*: The Bus Simulation evaluates `Configuration` and `Status` operations of the Network FMUs, e.g., baud rates, the arbitration lost behavior or the CAN node state.
+* *Wakeup*: `Wakeup` operations are distributed to all participants except the initiator, see https://modelica.github.io/fmi-ls-bus/main/#low-cut-can-wake-up-operation[Wake up/Sleep].
+* *Robustness*: Corrupt Bus Operations are answered with a `Format Error` operation, see https://modelica.github.io/fmi-ls-bus/main/#low-cut-format-error-operation[Format Error].
+
+Which of these features are supported depends on the Bus Simulation.
+An ideal Bus Simulation that only distributes `Transmit` and `Wakeup` operations without delay is a valid implementation.
+The supported features should be documented, so that users can select an appropriate Bus Simulation for their use case.
+
+==== Interface of a Bus Simulation FMU
+
+A Bus Simulation FMU sets `isBusSimulationFMU="true"` in the https://modelica.github.io/fmi-ls-bus/main/#layered-standard-manifest-file[manifest file] and provides one Bus Terminal for each Network FMU to be connected.
+Each Bus Terminal has its own `Tx_Data`, `Tx_Clock`, `Rx_Data` and `Rx_Clock` variables.
+The MIME type of the binary variables must match the MIME type of the connected Network FMUs, including the version.
+
+[source,xml]
+.Excerpt of the modelDescription.xml of a CAN Bus Simulation FMU with two Bus Terminals
+----
+<Clock name="Node1.Rx_Clock" valueReference="101"
+    causality="input" variability="discrete" intervalVariability="triggered"/>
+<Binary name="Node1.Rx_Data" valueReference="102" causality="input"
+    mimeType="application/org.fmi-standard.fmi-ls-bus.can; version=&quot;1.0.0&quot;"
+    variability="discrete" clocks="101"/>
+<Clock name="Node1.Tx_Clock" valueReference="103"
+    causality="input" variability="discrete" intervalVariability="countdown"/>
+<Binary name="Node1.Tx_Data" valueReference="104" causality="output"
+    mimeType="application/org.fmi-standard.fmi-ls-bus.can; version=&quot;1.0.0&quot;"
+    variability="discrete" clocks="103"/>
+<!-- Node2.Rx_Clock, Node2.Rx_Data, Node2.Tx_Clock, Node2.Tx_Data analogously -->
+<Boolean name="BusNotifications" valueReference="200"
+    causality="output" variability="constant" start="true"/>
+----
+
+The following recommendations apply to the interface:
+
+* *Clocks*: The `Tx_Clock` of each Bus Terminal should be an `aperiodic` `countdown` Clock, because the delivery times depend on the received Bus Operations, see <<common-choosing-the-clock-type-recommendations>>.
+The `Rx_Clock` should be a `triggered` input Clock, so that the Bus Simulation can be connected to Network FMUs with any `Tx_Clock` type.
+* *Co-Simulation attributes*: `hasEventMode="true"` and `canHandleVariableCommunicationStepSize="true"` should be set.
+* *BusNotifications*: The variable with `memberName="BusNotifications"` in the Configuration Terminal indicates whether the Bus Simulation provides bus notifications.
+If this can be configured, e.g., by a structural parameter, it is a `calculatedParameter` with `variability="fixed"`, otherwise an `output` with `variability="constant"`.
+* *Number of Bus Terminals*: Since the number of Network FMUs is not known when the Bus Simulation FMU is exported, the exporting tool should allow generating the Bus Simulation FMU for a given number of Bus Terminals, or the Bus Simulation FMU should provide a sufficiently large number of Bus Terminals.
+Unconnected Bus Terminals must not affect the simulation.
+* *Naming*: Bus Terminals should be named in a way that allows the user to identify the connected Network FMU, e.g., by the name of the ECU.
+* *Configuration parameters*: Features of the Bus Simulation, such as default baud rate, ideal or timed mode and fault injection, should be exposed as (structural) parameters.
+
+==== Internal Architecture
+
+A Bus Simulation can be structured in three stages:
+
+. *Input stage*: Collects the Bus Operations received via the `Rx_Data` variables of all Bus Terminals in `Event Mode`.
+. *Bus model*: Holds the state of the network, e.g., a queue of pending frames, the frame currently being transmitted and the state of each node.
+It decides which frame is transmitted next and when the transmission ends.
+. *Output stage*: Holds one Tx buffer per Bus Terminal and announces the next delivery time via the `countdown` `Tx_Clock` of each Bus Terminal.
+
+The Bus Simulation has no continuous behavior.
+`fmi3DoStep` therefore only advances the current time.
+Since all `Tx_Clock` Clocks are `time-based`, the importer will not step beyond the next announced delivery time, so that all bus events are handled in `Event Mode`.
+
+The following code shows a simplified implementation of the input stage and the bus model for CAN.
+It is called in `fmi3UpdateDiscreteStates` after the importer has set the received `Rx_Data` of all Bus Terminals:
+
+[source,c]
+.Collecting received Bus Operations and starting the next transmission
+----
+fmi3Status fmi3UpdateDiscreteStates(fmi3Instance instance, ...) {
+    fmi3LsBusOperationHeader* hdr;
+
+    for (size_t n = 0; n < NUM_TERMINALS; n++) {                    // <1>
+        if (!RxClockActive[n]) {
+            continue;
+        }
+        while (FMI3_LS_BUS_READ_NEXT_OPERATION(&RxBufferInfo[n], hdr)) {
+            switch (hdr->opCode) {
+                case FMI3_LS_BUS_CAN_OP_CAN_TRANSMIT:
+                case FMI3_LS_BUS_CAN_OP_CANFD_TRANSMIT:
+                case FMI3_LS_BUS_CAN_OP_CANXL_TRANSMIT:
+                    EnqueueFrame(n, hdr, CurrentTime);              // <2>
+                    break;
+                case FMI3_LS_BUS_CAN_OP_CONFIGURATION:
+                    ApplyConfiguration(n, hdr);                     // <3>
+                    break;
+                case FMI3_LS_BUS_CAN_OP_STATUS:
+                    NodeStatus[n] = ...;
+                    break;
+                case FMI3_LS_BUS_CAN_OP_WAKEUP:
+                    DistributeWakeup(n);                            // <4>
+                    break;
+                default:
+                    CreateFormatError(n, hdr);                      // <5>
+                    break;
+            }
+        }
+        FMI3_LS_BUS_BUFFER_INFO_RESET(&RxBufferInfo[n]);
+        RxClockActive[n] = fmi3False;
+    }
+
+    if (!BusBusy && !QueueIsEmpty()) {
+        CurrentFrame = Arbitrate();                                 // <6>
+        TransmissionEndTime = CurrentTime + TransmissionDuration(&CurrentFrame);
+        BusBusy = fmi3True;
+        AnnounceDelivery(TransmissionEndTime);                      // <7>
+    }
+    ...
+}
+----
+<1> Process the Bus Terminals in a fixed order to obtain deterministic results.
+<2> Store the frame together with its sender and the time of reception.
+<3> Store baud rates and the arbitration lost behavior per Bus Terminal.
+<4> Add a `Wakeup` operation to the Tx buffers of all other Bus Terminals.
+<5> Answer corrupt or unknown Bus Operations with a `Format Error` operation.
+<6> Select the frame with the highest priority among all pending frames, see <<low-cut-bus-simulation-arbitration>>.
+<7> Mark the `Tx_Clock` of all Bus Terminals that receive a Bus Operation at `TransmissionEndTime` as pending, so that the interval is reported in `fmi3GetIntervalDecimal`.
+
+When the announced time is reached, the importer activates the `Tx_Clock` Clocks via `fmi3SetClock` and retrieves the `Tx_Data` variables.
+The Bus Simulation completes the transmission at this point:
+
+[source,c]
+.Delivering a frame at the end of its transmission
+----
+static void DeliverFrame(const Frame* frame) {
+    fmi3Boolean received = fmi3False;
+
+    for (size_t n = 0; n < NUM_TERMINALS; n++) {
+        if (n == frame->sender
+            || NodeStatus[n] == FMI3_LS_BUS_CAN_STATUS_PARAM_STATUS_KIND_BUS_OFF) {
+            continue;
+        }
+        FMI3_LS_BUS_CAN_CREATE_OP_CAN_TRANSMIT(&TxBufferInfo[n], frame->id, frame->ide,
+                                              frame->rtr, frame->dataLength, frame->data);  // <1>
+        received = fmi3True;
+    }
+
+    if (BusNotifications && received) {
+        FMI3_LS_BUS_CAN_CREATE_OP_CONFIRM(&TxBufferInfo[frame->sender], frame->id);  // <2>
+    }
+    BusBusy = fmi3False;                                            // <3>
+}
+----
+<1> Forward the frame to all other Bus Terminals.
+<2> Confirm the transmission to the sender, unless all other nodes are in state `BUS_OFF`, see https://modelica.github.io/fmi-ls-bus/main/#low-cut-can-transmission-and-acknowledge[Transmission and Acknowledge].
+<3> The bus is idle again. The next pending frame is selected in `fmi3UpdateDiscreteStates` of the same `Event Mode`.
+
+Note that a `Tx_Clock` of the Bus Simulation may tick in the same `Event Mode` in which new Bus Operations are received, e.g., if a Network FMU sends a frame exactly when the previous transmission ends.
+The importer has to respect the dependency between `Tx_Data` and `Rx_Data`, see https://modelica.github.io/fmi-ls-bus/main/#low-cut-tx-time-based-clocks[Time-based Tx Clocks].
+
+==== Timing [[low-cut-bus-simulation-timing]]
+
+The Bus Simulation determines the delivery time of a frame as the end of its transmission on the bus.
+The transmission duration is the number of bits of the frame divided by the baud rate.
+For classic CAN frames, the number of bits without stuff bits can be estimated as follows, including the interframe space of 3 bits:
+
+* Base frame format (11-bit identifier): 47 + 8 · n bits, with n being the number of data bytes.
+* Extended frame format (29-bit identifier): 67 + 8 · n bits.
+
+Depending on the required accuracy, stuff bits can be neglected, estimated as worst case or calculated exactly from the frame content.
+For CAN FD frames with bit rate switch, the arbitration phase is transmitted with the CAN baud rate and the data phase with the CAN FD baud rate, see https://modelica.github.io/fmi-ls-bus/main/#low-cut-can-baud-rate-handling[Baud Rate Handling].
+The same applies to CAN XL.
+
+The following recommendations apply:
+
+* If a Network FMU does not configure a baud rate, the Bus Simulation has to use a default, see https://modelica.github.io/fmi-ls-bus/main/#low-cut-can-configuration-of-bus-simulation[Configuration of Bus Simulation].
+This default should be documented and configurable, e.g., by a parameter.
+* If the Network FMUs configure different baud rates for the same network, communication would not be possible on a real bus.
+The Bus Simulation should report this via the logger callback.
+* For an ideal bus, the transmission duration is zero, i.e., the frame is delivered in the same `Event Mode` in which it was received.
+An ideal mode is useful for functional tests where timing is not of interest, since it minimizes the number of `Event Mode` entries.
+* The accuracy of the simulated timing is limited by the Network FMUs: if a Network FMU uses a `triggered` `Tx_Clock`, the time of reception of a frame is quantized to its communication step size, see <<common-choosing-the-clock-type>>.
+
+==== Arbitration and Queuing [[low-cut-bus-simulation-arbitration]]
+
+On a real CAN bus, a node that wants to transmit while the bus is busy waits until the bus becomes idle.
+All nodes waiting at this point take part in the arbitration, and the frame with the lowest identifier wins.
+A Bus Simulation should therefore queue frames received while the bus is busy and perform the arbitration among all pending frames as soon as the bus becomes idle.
+
+The handling of a frame that lost the arbitration depends on the `Arbitration Lost Behavior` configured by its sender:
+
+* `BUFFER_AND_RETRANSMIT`: The frame remains in the queue and takes part in the next arbitration.
+No `Arbitration Lost` operation is sent, see <<low-cut-can-example-can-arbitration-with-buffering>>.
+* `DISCARD_AND_NOTIFY`: The frame is removed from the queue, and an `Arbitration Lost` operation is sent to its sender, which may repeat the transmission, see <<low-cut-can-example-can-arbitration-without-buffering>>.
+
+In addition, the following aspects should be considered:
+
+* The default arbitration lost behavior, if not configured by a Network FMU, should be documented.
+* Nodes in state `ERROR_PASSIVE` should be treated with lower priority than nodes in state `ERROR_ACTIVE`, to reflect the Suspend Transmission Time of CAN.
+* Frames from nodes in state `BUS_OFF` should not be transmitted, because such nodes shall not send `Transmit` operations.
+* If two frames have the same identifier, which is not allowed on a real CAN bus, the Bus Simulation should resolve the conflict deterministically, e.g., by the order of the Bus Terminals, and report a warning.
+
+==== Bus Notifications
+
+A Bus Simulation that provides bus notifications sends `Confirm`, `Bus Error` and `Arbitration Lost` operations to the Network FMUs.
+Network FMUs that do not expect bus notifications must ignore them, see https://modelica.github.io/fmi-ls-bus/main/#low-cut-can-bus-notification-parameter[Bus Notification Parameter].
+Therefore, the Bus Simulation does not need to know whether a Network FMU evaluates bus notifications and can always send them.
+
+`Bus Error` operations are not created during regular operation, because a simulated bus does not suffer from electrical disturbances.
+They are typically used for fault injection, see <<low-cut-bus-simulation-fault-injection>>.
+If a `Bus Error` is created, it has to be sent to all Network FMUs with the arguments `Is Sender` and `Error Flag` set according to https://modelica.github.io/fmi-ls-bus/main/#low-cut-can-error-handling[Error Handling].
+The resulting sequence is shown in <<low-cut-can-example-transmission>>.
+
+==== Fault Injection [[low-cut-bus-simulation-fault-injection]]
+
+A Bus Simulation is the natural place to inject network faults, because it has access to all Bus Operations of the network, see <<common-use-cases-fault-injection>>.
+Typical faults are:
+
+* Bus errors for selected frames, e.g., to drive a Network FMU into the `ERROR_PASSIVE` or `BUS_OFF` state.
+* Loss of frames, i.e., a frame is not forwarded to some or all receivers.
+* Additional delays of frames.
+* Manipulation of the payload, e.g., to test end-to-end protection mechanisms.
+
+Faults can be controlled by parameters (e.g., a list of affected identifiers) or by input variables, so that test cases can trigger them during the simulation.
+Fault injection must be deterministic, i.e., if random faults are supported, the seed of the random number generator should be a parameter.
+
+==== Determinism and Mixed Step Sizes
+
+A Bus Simulation should produce identical results for identical inputs, independent of the order in which the importer calls its functions.
+In particular:
+
+* Bus Terminals should be processed in a fixed order, as shown in the example above.
+* Ties, e.g., frames received at the same time with the same priority, should be resolved by a fixed rule.
+* The Bus Simulation should not depend on the communication step size chosen by the importer.
+
+Network FMUs with fixed step sizes and `triggered` `Tx_Clock` Clocks can be combined with Network FMUs using `time-based` Clocks.
+The Bus Simulation decouples them by queuing Bus Operations, see https://modelica.github.io/fmi-ls-bus/main/#low-cut-overview[Overview].
+Since the Bus Simulation only reacts to received Bus Operations and its own announced delivery times, no special handling is required for fixed-step Network FMUs.
+
+==== Other Bus Types [[low-cut-bus-simulation-other-bus-types]]
+
+The principles described above apply to all bus types.
+The main differences are in the bus model:
+
+* *LIN*: The Bus Simulation has to consider the commander/responder communication, i.e., a frame consists of a header sent by the commander and a response sent by a responder, and has to propagate collisions, see https://modelica.github.io/fmi-ls-bus/main/#low-cut-lin-transmission-and-reception[LIN Transmission and Reception].
+* *FlexRay*: Transmission times are defined by the static and dynamic segments of the communication cycle, and the Bus Simulation has to consider startup and synchronization, see https://modelica.github.io/fmi-ls-bus/main/#low-cut-flexray-transmission-and-reception[FlexRay Transmission and Reception].
+* *Ethernet*: The Bus Simulation has to consider the topology, e.g., segments and switches, and, depending on the physical layer, collisions, see https://modelica.github.io/fmi-ls-bus/main/#low-cut-ethernet-transmission[Ethernet Transmission].
+
+[NOTE]
+.Summary
+====
+* A Bus Simulation distributes Bus Operations, determines their delivery times and optionally provides arbitration, bus notifications and fault injection.
+* A Bus Simulation FMU sets `isBusSimulationFMU="true"`, provides one Bus Terminal per Network FMU and indicates its support for bus notifications via the `BusNotifications` variable.
+* `Tx_Clock` Clocks should be `countdown` Clocks, `Rx_Clock` Clocks should be `triggered` Clocks.
+* Frames received while the bus is busy are queued and take part in the next arbitration.
+* Defaults for baud rate and arbitration lost behavior should be documented and configurable.
+* Results must be deterministic, independent of the call order of the importer.
+====
